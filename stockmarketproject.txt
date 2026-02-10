@@ -1,0 +1,140 @@
+# IMPORTS
+import pandas as pd
+import matplotlib.pyplot as plt
+import ipywidgets as widgets
+from IPython.display import display
+from sklearn.linear_model import LinearRegression
+from sklearn.preprocessing import PolynomialFeatures
+import numpy as np
+import matplotlib.dates as mdates
+import os
+from google.colab import drive
+
+# MOUNT GOOGLE DRIVE
+drive.mount('/content/drive')
+
+# AUTO-DETECT DATASET PATH
+base_path = '/content/drive/MyDrive/Colab Notebooks'
+file_name = 'AI PROJECT DATASET.csv'
+output = os.path.join(base_path, file_name)
+
+# Verify the file exists before loading
+if not os.path.exists(output):
+    raise FileNotFoundError(f"Dataset not found at {output}. Please check the path.")
+
+# LOAD DATASET
+column_names = ['DATE', 'SYMBOL', 'SERIES', 'PREV CLOSE', 'OPEN', 'HIGH', 'LOW',
+                'LAST', 'CLOSE', 'VWAP', 'VOLUME', 'TURNOVER', 'TRADES',
+                'DELIVERABLE VOLUME', '%DELIVERBLE']
+
+df = pd.read_csv(output, sep=',', names=column_names, on_bad_lines='skip', skiprows=1)
+
+# Clean and prepare data
+df['DATE'] = pd.to_datetime(df['DATE'], format='%d-%m-%Y', errors='coerce')
+df = df.dropna(subset=['DATE'])
+df = df.sort_values(by='DATE')
+
+# CREATE INTERACTIVE WIDGETS
+symbol_dropdown = widgets.Dropdown(
+    options=sorted(df['SYMBOL'].unique()),
+    description='Select Shares:',
+    style={'description_width': 'initial'},
+    layout=widgets.Layout(width='300px')
+)
+
+prediction_days_slider = widgets.IntSlider(
+    value=7,
+    min=1,
+    max=365,
+    step=1,
+    description='Predict Days:',
+    style={'description_width': 'initial'},
+    layout=widgets.Layout(width='400px')
+)
+
+view_toggle = widgets.ToggleButtons(
+    options=['Full History', 'Last 6 Months', 'Last 3 Months', 'Last 1 Month'],
+    description='View Range:',
+    style={'description_width': 'initial'},
+    button_style='info'
+)
+
+# DEFINE PLOTTING + PREDICTION FUNCTION
+def plot_stock_with_prediction(symbol, predict_days, view_range):
+    company_data = df[df['SYMBOL'] == symbol].copy().sort_values(by='DATE')
+    if company_data.empty:
+        print(f"No data found for {symbol}")
+        return
+
+    last_date = company_data['DATE'].max()
+    recent_data = company_data[company_data['DATE'] >= last_date - pd.Timedelta(days=90)].copy()
+    recent_data['DATE_ORDINAL'] = recent_data['DATE'].map(pd.Timestamp.toordinal)
+
+    # Use both Date and Volume for regression
+    X = recent_data[['DATE_ORDINAL', 'VOLUME']].values
+    y = recent_data['CLOSE'].values
+
+    if len(X) < 3:
+        print(f"Not enough data for {symbol} to make predictions.")
+        return
+
+    # Train polynomial regression model
+    poly = PolynomialFeatures(degree=2)
+    X_poly = poly.fit_transform(X)
+    model = LinearRegression().fit(X_poly, y)
+    # 🔽 SAVE THE TRAINED MODEL TO GOOGLE DRIVE
+    import joblib
+    save_path = '/content/drive/MyDrive/Colab Notebooks/stock_model.pkl'
+    joblib.dump(model, save_path)
+    print(f"✅ Model saved successfully to {save_path}")
+
+
+    # Predict future prices
+    future_dates = pd.date_range(start=last_date + pd.Timedelta(days=1), periods=predict_days)
+    future_ordinals = np.array([d.toordinal() for d in future_dates]).reshape(-1, 1)
+    future_volume = np.full((predict_days, 1), recent_data['VOLUME'].iloc[-1])
+    future_features = np.hstack((future_ordinals, future_volume))
+    future_poly = poly.transform(future_features)
+
+    predicted_prices = model.predict(future_poly)
+    predicted_prices = predicted_prices - (predicted_prices[0] - y[-1])
+
+    all_dates = np.concatenate(([last_date], future_dates))
+    all_prices = np.concatenate(([y[-1]], predicted_prices))
+
+    # Fix matplotlib valid date range issue
+    all_dates = pd.to_datetime(all_dates)
+    valid_mask = (all_dates.year > 1900) & (all_dates.year < 9999)
+    valid_dates = all_dates[valid_mask]
+    valid_prices = all_prices[valid_mask]
+
+    # Filter for view range
+    if view_range != 'Full History':
+        days_map = {'Last 6 Months': 180, 'Last 3 Months': 90, 'Last 1 Month': 30}
+        start_date = last_date - pd.Timedelta(days=days_map[view_range])
+        company_data = company_data[company_data['DATE'] >= start_date]
+
+    # PLOT
+    plt.figure(figsize=(14, 6))
+    plt.plot(company_data['DATE'], company_data['CLOSE'], color='blue', label='Historical Closing Price')
+    plt.plot(valid_dates, valid_prices, 'r--', marker='o', label=f'Predicted ({predict_days} Days)')
+    plt.axvline(last_date, color='gray', linestyle=':', label='Prediction Start')
+
+    plt.gca().xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
+    plt.xticks(rotation=45)
+    plt.grid(True, linestyle='--', alpha=0.6)
+    plt.title(f'{symbol} - Closing Price Prediction ({predict_days} Days Ahead)')
+    plt.xlabel('Date')
+    plt.ylabel('Closing Price')
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+# DISPLAY INTERACTIVE UI
+interactive_plot = widgets.interactive(
+    plot_stock_with_prediction,
+    symbol=symbol_dropdown,
+    predict_days=prediction_days_slider,
+    view_range=view_toggle
+)
+display(interactive_plot)
